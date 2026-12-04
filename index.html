@@ -271,6 +271,11 @@ create index if not exists turnos_fecha_estado_idx on public.turnos (fecha, esta
 
 alter table public.turnos enable row level security;
 
+-- Permisos de la API (necesarios si el proyecto se creó sin "Grant API access to new tables automatically")
+grant usage on schema public to anon, authenticated;
+revoke all on public.turnos from anon, authenticated;
+grant select on public.turnos to anon, authenticated;
+
 drop policy if exists "turnos_lectura" on public.turnos;
 create policy "turnos_lectura" on public.turnos
   for select to anon, authenticated using (true);
