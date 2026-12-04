@@ -431,6 +431,17 @@ end $$;
 
 <script>
 /* =====================================================================
+   ⚙️ CONFIGURACIÓN FIJA DE LA IPS
+   Pegue aquí la URL y la clave pública de Supabase (entre las comillas).
+   Así todos los equipos (PC, TV, celular) se conectan solos.
+   ===================================================================== */
+const IPS = {
+  SUPABASE_URL: "https://jlrvfgujzkjcmxxspuiw.supabase.co",
+  SUPABASE_KEY: "sb_publishable_5r8yibAzpuOMSJA7erzRQg_TpY2ch7f",
+  VENTANILLAS: 3
+};
+
+/* =====================================================================
    IPS CERCAP S.A.S. · Sistema de turnos
    Rutas:  #/          inicio
            #/pantalla  pantalla de sala (TV) con anuncio por voz
@@ -495,7 +506,7 @@ const ECG = `<svg class="ecg" viewBox="0 0 1200 120" preserveAspectRatio="none">
 /* ---------- Configuración del equipo ---------- */
 const DEF = {
   modo: "local", sbUrl: "", sbKey: "",
-  ventanillas: 3, etiqueta: "Ventanilla",
+  ventanillas: IPS.VENTANILLAS || 3, etiqueta: "Ventanilla",
   mensaje: "Bienvenido a la IPS CERCAP S.A.S. · Por favor esté atento a la pantalla y al llamado de su turno · La atención preferencial es para embarazadas, adultos mayores y personas con discapacidad.",
   papel: 80, autoImprimir: true, piePagina: "Gracias por su paciencia",
   voz: "", velocidad: 0.92, repetir: 2,
@@ -503,6 +514,8 @@ const DEF = {
 };
 let CFG = Object.assign({}, DEF, JSON.parse(localStorage.getItem("cercap_cfg") || "{}"));
 const saveCfg = () => localStorage.setItem("cercap_cfg", JSON.stringify(CFG));
+const FIJA = /^https:\/\//.test(IPS.SUPABASE_URL.trim()) && IPS.SUPABASE_KEY.trim().length > 20 && !IPS.SUPABASE_KEY.includes("PEGUE_AQUI");
+if (FIJA) { CFG.modo = "supabase"; CFG.sbUrl = IPS.SUPABASE_URL.trim().replace(/\/+$/, ""); CFG.sbKey = IPS.SUPABASE_KEY.trim(); }
 const usaSupabase = () => CFG.modo === "supabase" && CFG.sbUrl && CFG.sbKey;
 const enRed = () => Store === SupaStore;
 
@@ -1238,6 +1251,11 @@ async function vConfig() {
   </div>`;
 
   $("#sql-view").textContent = $("#sql-src").textContent.trim();
+  if (FIJA) {
+    $$("input[name=modo]").forEach(r => r.disabled = true);
+    $("#c-url").disabled = true; $("#c-key").disabled = true;
+    $("#sb-box").insertAdjacentHTML("afterbegin", `<p class="hint" style="margin-bottom:12px;color:var(--ok);font-weight:600">✓ La conexión está fija en el archivo index.html: todos los equipos se conectan automáticamente.</p>`);
+  }
   const modoSel = () => $("input[name=modo]:checked").value;
   const sync = () => {
     const sb = modoSel() === "supabase";
@@ -1286,6 +1304,7 @@ async function vConfig() {
   };
   $("#c-save").onclick = () => {
     const v = leer();
+    if (FIJA) { v.modo = "supabase"; v.sbUrl = CFG.sbUrl; v.sbKey = CFG.sbKey; }
     if (v.modo === "supabase" && (!v.sbUrl || !v.sbKey)) return toast("Para el modo en red escriba la URL y la clave de Supabase", "err");
     const recargar = v.modo !== CFG.modo || v.sbUrl !== CFG.sbUrl || v.sbKey !== CFG.sbKey;
     Object.assign(CFG, v); saveCfg(); toast("Configuración guardada", "ok");
