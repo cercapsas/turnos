@@ -723,7 +723,7 @@ const DEF = {
   mensaje: "Bienvenido a la IPS CERCAP S.A.S. · Por favor esté atento a la pantalla y al llamado de su turno · La atención preferencial es para embarazadas, adultos mayores y personas con discapacidad.",
   papel: 80, autoImprimir: true, piePagina: "Gracias por su paciencia",
   impresion: "sistema", btLogo: true, btNombre: "",
-  voz: "", velocidad: 0.92, repetir: 2,
+  voz: "", velocidad: 0.92, repetir: 2, motorVoz: "auto",
   adminHash: "", usuarios: []
 };
 let CFG = Object.assign({}, DEF, JSON.parse(localStorage.getItem("cercap_cfg") || "{}"));
@@ -967,16 +967,60 @@ const Voz = {
       } catch { res(); }
     });
   },
-  decir(texto) {
+  modo: "",          // "navegador" | "en línea" — lo que se usó en el último anuncio
+  falloNavegador: false,
+  tieneVozEs() { return this.espanol().length > 0; },
+  descripcion() {
+    const m = CFG.motorVoz || "auto";
+    if (m === "online") return "Voz en línea";
+    const v = this.elegir();
+    if (m === "navegador") return v ? `Voz: ${v.name}` : "Sin voz en este navegador";
+    if (this.falloNavegador || !v) return "Voz en línea";
+    return `Voz: ${v.name}`;
+  },
+  decirNavegador(texto) {
     return new Promise(res => {
-      if (!("speechSynthesis" in window)) return res();
+      if (!("speechSynthesis" in window)) return res(false);
+      try { speechSynthesis.cancel(); } catch {}
       const u = new SpeechSynthesisUtterance(texto);
       const v = this.elegir(); if (v) { u.voice = v; u.lang = v.lang; } else u.lang = "es-CO";
       u.rate = +CFG.velocidad || .92; u.pitch = 1; u.volume = 1;
-      let done = false; const fin = () => { if (!done) { done = true; res(); } };
-      u.onend = fin; u.onerror = fin; setTimeout(fin, 14000);
+      let empezo = false, done = false;
+      const fin = ok => { if (!done) { done = true; res(ok); } };
+      u.onstart = () => { empezo = true; };
+      u.onend = () => fin(empezo);
+      u.onerror = () => fin(false);
+      setTimeout(() => { if (!empezo) { try { speechSynthesis.cancel(); } catch {} fin(false); } }, 3500);
+      setTimeout(() => fin(empezo), 16000);
       speechSynthesis.speak(u);
     });
+  },
+  decirEnLinea(texto) {
+    return new Promise(res => {
+      const url = "https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=es&ttsspeed=" + (+CFG.velocidad < .85 ? "0.8" : "1") + "&q=" + encodeURIComponent(texto);
+      const a = new Audio(); a.preload = "auto"; a.volume = 1;
+      let done = false; const fin = ok => { if (!done) { done = true; res(ok); } };
+      a.onended = () => fin(true);
+      a.onerror = () => fin(false);
+      setTimeout(() => fin(false), 16000);
+      a.src = url;
+      const p = a.play(); if (p && p.catch) p.catch(() => fin(false));
+    });
+  },
+  async decir(texto) {
+    const m = CFG.motorVoz || "auto";
+    if (m === "online") { this.modo = "en línea"; return this.decirEnLinea(texto); }
+    if (m === "navegador") { this.modo = "navegador"; return this.decirNavegador(texto); }
+    // automático: navegador con voz en español; si no hay o no habla, voz en línea
+    if (!this.falloNavegador && this.tieneVozEs()) {
+      const ok = await this.decirNavegador(texto);
+      if (ok) { this.modo = "navegador"; return true; }
+      this.falloNavegador = true;
+    }
+    this.modo = "en línea";
+    const ok = await this.decirEnLinea(texto);
+    if (!ok && !this.tieneVozEs()) await this.decirNavegador(texto);
+    return ok;
   },
   texto(t) {
     const letra = t.tipo === "P" ? "Pe" : "Ge";
@@ -1297,6 +1341,9 @@ function vPantalla() {
     try { await document.documentElement.requestFullscreen(); } catch {}
     pedirWake();
     $("#gate").remove();
+    await Voz.timbre();
+    await Voz.decir("Pantalla de turnos activada");
+    Bus.emit();
   };
   $(".pant").ondblclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {});
 
@@ -1337,7 +1384,7 @@ function vPantalla() {
     $("#w-p").textContent = a.filter(t => t.estado === "espera" && t.tipo === "P").length;
     const okc = CONEXION === "local" || CONEXION === "en línea";
     $("#p-dot").className = "dot " + (okc ? "on" : "off");
-    $("#p-st").textContent = CONEXION === "local" ? "Local" : CONEXION.charAt(0).toUpperCase() + CONEXION.slice(1);
+    $("#p-st").textContent = (CONEXION === "local" ? "Local" : CONEXION.charAt(0).toUpperCase() + CONEXION.slice(1)) + " · " + Voz.descripcion();
 
     if (nuevos.length) {
       const n = $("#p-now"); n.classList.remove("flash"); void n.offsetWidth; n.classList.add("flash");
@@ -1746,6 +1793,11 @@ async function vConfig() {
       <div class="field"><label>Mensaje que se desplaza en la pantalla</label><textarea class="inp" id="c-msg" rows="2">${esc(CFG.mensaje)}</textarea></div>
       <div class="grid2">
         <div class="field"><label>Voz</label><select class="inp" id="c-voz">${vocesHTML()}</select></div>
+        <div class="field"><label>Motor de voz</label><select class="inp" id="c-motor">
+          <option value="auto" ${(CFG.motorVoz || "auto") === "auto" ? "selected" : ""}>Automático (recomendado)</option>
+          <option value="online" ${CFG.motorVoz === "online" ? "selected" : ""}>Voz en línea (para Smart TV)</option>
+          <option value="navegador" ${CFG.motorVoz === "navegador" ? "selected" : ""}>Solo voces del navegador</option>
+        </select></div>
         <div class="field"><label>Repeticiones del anuncio</label><select class="inp" id="c-rep">${[1, 2, 3].map(n => `<option ${n == CFG.repetir ? "selected" : ""}>${n}</option>`).join("")}</select></div>
         <div class="field"><label>Velocidad de la voz: <span id="c-vel-v">${CFG.velocidad}</span></label><input type="range" id="c-vel" min="0.6" max="1.3" step="0.02" value="${CFG.velocidad}"></div>
         <div class="field" style="justify-content:flex-end"><button class="btn btn-ghost" id="c-tv">${I.voz} Probar voz</button></div>
@@ -1858,15 +1910,14 @@ async function vConfig() {
     modo: modoSel(), sbUrl: $("#c-url").value.trim(), sbKey: $("#c-key").value.trim(),
     ventanillas: Math.min(30, Math.max(1, parseInt($("#c-ven").value) || 1)), etiqueta: $("#c-et").value,
     papel: +$("#c-pap").value, piePagina: $("#c-pie").value.trim(), impresion: $("#c-imp").value, btLogo: $("#c-btlogo").checked,
-    mensaje: $("#c-msg").value.trim() || DEF.mensaje, voz: $("#c-voz").value, repetir: +$("#c-rep").value, velocidad: +$("#c-vel").value
+    mensaje: $("#c-msg").value.trim() || DEF.mensaje, voz: $("#c-voz").value, motorVoz: $("#c-motor").value, repetir: +$("#c-rep").value, velocidad: +$("#c-vel").value
   });
   $("#c-vel").oninput = e => $("#c-vel-v").textContent = e.target.value;
   if ("speechSynthesis" in window) speechSynthesis.onvoiceschanged = () => { Voz.voces = speechSynthesis.getVoices(); const sel = $("#c-voz"); if (sel) { const cur = sel.value; sel.innerHTML = vocesHTML(); sel.value = cur || CFG.voz; } };
   $("#c-tv").onclick = () => {
-    const prev = { voz: CFG.voz, repetir: CFG.repetir, velocidad: CFG.velocidad, etiqueta: CFG.etiqueta };
-    const v = leer(); Object.assign(CFG, { voz: v.voz, repetir: v.repetir, velocidad: v.velocidad, etiqueta: v.etiqueta });
+    const v = leer(); Object.assign(CFG, { voz: v.voz, repetir: v.repetir, velocidad: v.velocidad, etiqueta: v.etiqueta, motorVoz: v.motorVoz });
+    Voz.falloNavegador = false;
     Voz.desbloquear(); Voz.anunciar({ tipo: "P", numero: 1, ventanilla: 1 });
-    setTimeout(() => Object.assign(CFG, prev), 200);
   };
   $("#c-tp").onclick = async () => {
     const prev = { papel: CFG.papel, piePagina: CFG.piePagina, impresion: CFG.impresion, btLogo: CFG.btLogo };
