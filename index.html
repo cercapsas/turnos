@@ -231,6 +231,8 @@ details summary{cursor:pointer;font-weight:600;color:var(--blue-d);margin:6px 0}
 ol.steps{padding-left:20px;font-size:13.5px;color:var(--muted);line-height:1.7;margin:8px 0 12px}
 .row-end{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap}
 
+.bt-box{background:#F7F9FC;border-radius:14px;padding:14px;margin-top:6px}
+#c-bt-st{display:inline-flex;align-items:center;gap:6px;margin-left:10px}
 .ven-chip{display:inline-flex;align-items:center;gap:8px;background:#fff;color:var(--navy);padding:8px 14px;border-radius:10px;font:700 15px "Space Grotesk",system-ui,"Segoe UI",sans-serif}
 .adm{background:var(--red);color:#fff;font-size:10.5px;font-weight:700;padding:2px 7px;border-radius:6px;letter-spacing:.04em;margin-left:4px}
 .who{font-size:12px;color:var(--muted);margin-top:3px;display:block;line-height:1.4}
@@ -250,6 +252,16 @@ ol.steps{padding-left:20px;font-size:13.5px;color:var(--muted);line-height:1.7;m
 @media (max-width:820px){.grid3,.urow,.lrow{grid-template-columns:1fr}.uhead,.lhead{display:none}}
 @media (max-width:1280px){.rc-grid{grid-template-columns:320px 1fr}.rc-grid>.qcard{grid-column:1/-1}.queue{max-height:none}}
 @media (max-width:820px){.rc-grid{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,1fr)}.grid2{grid-template-columns:1fr}.now-card .code{font-size:70px}}
+@media (max-width:600px){
+  .topbar{padding:8px 12px;gap:8px}.tb-brand img{height:30px}.tb-brand b{font-size:15px}.tb-brand span{display:none}
+  .tb-right{gap:6px}.tb-btn,.tb-user{font-size:12.5px;padding:6px 9px}.ven-chip{font-size:13.5px;padding:6px 10px}
+  .rc-wrap{padding:12px 12px 24px;gap:12px}
+  .stats{grid-template-columns:repeat(3,1fr);gap:8px}.stat{padding:9px 10px;border-radius:12px}.stat span{font-size:9.5px;letter-spacing:.03em}.stat b{font-size:20px}
+  kbd,.actions .btn kbd,.big-next kbd{display:none}
+  .card{padding:16px;border-radius:18px}.give-g{padding:16px 14px}.give-p{padding:11px 12px}
+  .now-card{padding:18px}.now-card .code{font-size:58px}.big-next{padding:16px;font-size:18px}
+  .actions .btn{padding:.75em .6em;font-size:14px}.kb-help{display:none}
+}
 </style>
 </head>
 <body>
@@ -710,6 +722,7 @@ const DEF = {
   ventanillas: IPS.VENTANILLAS || 3, etiqueta: "Ventanilla",
   mensaje: "Bienvenido a la IPS CERCAP S.A.S. · Por favor esté atento a la pantalla y al llamado de su turno · La atención preferencial es para embarazadas, adultos mayores y personas con discapacidad.",
   papel: 80, autoImprimir: true, piePagina: "Gracias por su paciencia",
+  impresion: "sistema", btLogo: true, btNombre: "",
   voz: "", velocidad: 0.92, repetir: 2,
   adminHash: "", usuarios: []
 };
@@ -985,7 +998,7 @@ const Voz = {
 /* =====================================================================
    IMPRESIÓN DE TICKET (impresora térmica POS 58 / 80 mm)
    ===================================================================== */
-function imprimirTicket(t, lista = []) {
+function imprimirSistema(t, lista = []) {
   const ancho = CFG.papel == 58 ? 48 : 72;
   const prueba = !t;
   let antes = 0;
@@ -1033,6 +1046,161 @@ function imprimirTicket(t, lista = []) {
     }, 120);
   };
   f.srcdoc = html;
+}
+
+/* =====================================================================
+   IMPRESIÓN BLUETOOTH (impresoras térmicas portátiles ESC/POS, 58 mm)
+   - "bluetooth": Web Bluetooth (Chrome en Android / Windows / Mac)
+   - "rawbt":     app RawBT de Android (para impresoras Bluetooth clásico)
+   ===================================================================== */
+const BT = {
+  dev: null, ch: null, onCambio: null,
+  SERVICES: [
+    "000018f0-0000-1000-8000-00805f9b34fb",
+    "e7810a71-73ae-499d-8c15-faa9aef0c3f2",
+    "49535343-fe7d-4ae5-8fa9-9fafd205e455",
+    "0000ff00-0000-1000-8000-00805f9b34fb",
+    "0000ffe0-0000-1000-8000-00805f9b34fb",
+    "0000fee7-0000-1000-8000-00805f9b34fb",
+    "0000ae30-0000-1000-8000-00805f9b34fb",
+    "0000af30-0000-1000-8000-00805f9b34fb"
+  ],
+  soportado: () => !!(navigator.bluetooth && navigator.bluetooth.requestDevice),
+  conectado() { return !!(this.dev && this.dev.gatt && this.dev.gatt.connected && this.ch); },
+  nombre() { return (this.dev && this.dev.name) || CFG.btNombre || "Impresora"; },
+  _avisar() { try { this.onCambio && this.onCambio(); } catch {} },
+  _escuchar(d) {
+    if (d.__cercap) return; d.__cercap = true;
+    d.addEventListener("gattserverdisconnected", () => { this.ch = null; this._avisar(); });
+  },
+  async elegir() {
+    if (!this.soportado()) throw new Error("Este navegador no permite Bluetooth. Use Google Chrome en Android, o la opción RawBT.");
+    const d = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: this.SERVICES });
+    this.dev = d; this._escuchar(d);
+    await this.conectar();
+    CFG.btNombre = d.name || ""; saveCfg();
+  },
+  async conectar() {
+    const srv = await this.dev.gatt.connect();
+    let servicios = [];
+    try { servicios = await srv.getPrimaryServices(); } catch {}
+    const orden = [];
+    for (const s of servicios) {
+      try { for (const c of await s.getCharacteristics()) if (c.properties.writeWithoutResponse || c.properties.write) orden.push(c); } catch {}
+    }
+    if (!orden.length) {
+      try { this.dev.gatt.disconnect(); } catch {}
+      throw new Error("Este dispositivo no tiene un canal de impresión compatible. Pruebe la opción RawBT.");
+    }
+    this.ch = orden.find(c => c.properties.writeWithoutResponse) || orden[0];
+    this._avisar();
+  },
+  async auto() {
+    if (this.conectado()) return true;
+    if (this.dev) { try { await this.conectar(); return true; } catch {} }
+    if (navigator.bluetooth && navigator.bluetooth.getDevices) {
+      try {
+        const ds = await navigator.bluetooth.getDevices();
+        const d = ds.find(x => x.name && x.name === CFG.btNombre) || ds[0];
+        if (d) { this.dev = d; this._escuchar(d); await this.conectar(); return true; }
+      } catch {}
+    }
+    return false;
+  },
+  async enviar(bytes) {
+    if (!this.conectado() && !(await this.auto())) throw new Error("La impresora Bluetooth no está conectada");
+    const c = this.ch, paso = 160;
+    for (let i = 0; i < bytes.length; i += paso) {
+      const parte = bytes.slice(i, i + paso);
+      if (c.properties.writeWithoutResponse && c.writeValueWithoutResponse) await c.writeValueWithoutResponse(parte);
+      else await c.writeValue(parte);
+      await sleep(28);
+    }
+  },
+  desconectar() { try { this.dev && this.dev.gatt.disconnect(); } catch {} this.ch = null; this._avisar(); }
+};
+
+/* ---------- Construcción del ticket en comandos ESC/POS ---------- */
+const CP437 = { "á": 160, "é": 130, "í": 161, "ó": 162, "ú": 163, "ñ": 164, "Ñ": 165, "ü": 129, "Ü": 154, "¿": 168, "¡": 173, "É": 144, "·": 250, "°": 248 };
+function escTexto(str) {
+  const out = [];
+  for (const ch of String(str)) {
+    if (CP437[ch] !== undefined) { out.push(CP437[ch]); continue; }
+    if (/\s/.test(ch)) { out.push(ch === "\n" ? 10 : 32); continue; }
+    const code = ch.charCodeAt(0);
+    if (code < 128) { out.push(code); continue; }
+    const base = ch.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    out.push(base.length === 1 && base.charCodeAt(0) < 128 ? base.charCodeAt(0) : 63);
+  }
+  return out;
+}
+let _logoRaster = null;
+async function logoRaster() {
+  if (_logoRaster) return _logoRaster;
+  const img = new Image(); img.src = IMG.ticket;
+  await img.decode();
+  const W = 384, w = 240, h = Math.round(img.height * w / img.width);
+  const cv = document.createElement("canvas"); cv.width = W; cv.height = h;
+  const cx = cv.getContext("2d");
+  cx.fillStyle = "#fff"; cx.fillRect(0, 0, W, h);
+  cx.drawImage(img, (W - w) / 2, 0, w, h);
+  const d = cx.getImageData(0, 0, W, h).data;
+  const g = new Float32Array(W * h);
+  for (let i = 0; i < W * h; i++) { const v = d[i * 4] * .299 + d[i * 4 + 1] * .587 + d[i * 4 + 2] * .114; g[i] = Math.max(0, Math.min(255, (v - 55) * 255 / 160)); }
+  const bpr = W / 8, bits = new Uint8Array(bpr * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x, old = g[i], nw = old < 140 ? 0 : 255, err = old - nw;
+    if (nw === 0) bits[y * bpr + (x >> 3)] |= 0x80 >> (x & 7);
+    if (x + 1 < W) g[i + 1] += err * 7 / 16;
+    if (y + 1 < h) { if (x > 0) g[i + W - 1] += err * 3 / 16; g[i + W] += err * 5 / 16; if (x + 1 < W) g[i + W + 1] += err / 16; }
+  }
+  _logoRaster = [0x1d, 0x76, 0x30, 0x00, bpr & 255, bpr >> 8, h & 255, h >> 8, ...bits];
+  return _logoRaster;
+}
+function personasAntes(t, lista) {
+  const cola = lista.filter(x => x.estado === "espera" && x.id !== t.id);
+  return t.tipo === "P"
+    ? cola.filter(x => x.tipo === "P" && new Date(x.creado_en) < new Date(t.creado_en)).length
+    : cola.filter(x => x.tipo === "P" || new Date(x.creado_en) < new Date(t.creado_en)).length;
+}
+async function ticketEscPos(t, lista = []) {
+  const prueba = !t;
+  const ahora = prueba ? new Date() : new Date(t.creado_en);
+  const b = [];
+  const add = (...a) => a.forEach(x => Array.isArray(x) ? b.push(...x) : b.push(x));
+  const txt = s => add(escTexto(s), 0x0a);
+  const LINEA = "-".repeat(32);
+  add([0x1b, 0x40], [0x1b, 0x74, 0x00], [0x1b, 0x61, 0x01]);
+  if (CFG.btLogo) { try { add(await logoRaster(), 0x0a); } catch (e) { console.warn("logo", e); } }
+  add([0x1b, 0x45, 1]); txt("IPS CERCAP S.A.S."); add([0x1b, 0x45, 0]);
+  txt(LINEA);
+  txt("SU TURNO");
+  add([0x1d, 0x21, 0x33], [0x1b, 0x45, 1]); txt(prueba ? "PRUEBA" : t.codigo); add([0x1d, 0x21, 0x00], [0x1b, 0x45, 0]);
+  add([0x1d, 0x21, 0x01], [0x1b, 0x45, 1]);
+  txt(prueba ? "Ticket de prueba" : t.tipo === "P" ? "PREFERENCIAL" : "GENERAL");
+  add([0x1d, 0x21, 0x00], [0x1b, 0x45, 0]);
+  if (!prueba && t.tipo === "P") txt(SUBTIPOS[t.subtipo] || "");
+  txt(LINEA);
+  if (!prueba) txt(`Personas en espera antes que usted: ${personasAntes(t, lista)}`);
+  txt(`${fmtFechaCorta(ahora)} - ${fmtHora(ahora)}`);
+  txt("Esté atento a la pantalla y al llamado por voz.");
+  if (CFG.piePagina) txt(CFG.piePagina);
+  add([0x1b, 0x64, 0x04]);
+  return new Uint8Array(b);
+}
+function aBase64(bytes) { let s = ""; for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192)); return btoa(s); }
+
+/* ---------- Punto único de impresión ---------- */
+async function imprimirTicket(t, lista = []) {
+  const metodo = CFG.impresion || "sistema";
+  if (metodo === "sistema") return imprimirSistema(t, lista);
+  try {
+    const bytes = await ticketEscPos(t, lista);
+    if (metodo === "rawbt") { location.href = "rawbt:base64," + aBase64(bytes); return; }
+    await BT.enviar(bytes);
+  } catch (e) {
+    toast((t ? `Turno ${t.codigo}: ` : "") + e.message + (metodo === "bluetooth" ? ". Toque “Conectar impresora” y luego Reimprimir." : ""), "err");
+  }
 }
 
 /* =====================================================================
@@ -1257,6 +1425,7 @@ async function vRecepcion() {
         <span class="ven-chip">${I.desk} ${ETQ} ${ven}</span>
         <span class="tb-user">${I.user} ${esc(ses.nombre)}${ses.admin ? ' <span class="adm">Admin</span>' : ""}</span>
         <span class="tb-user"><span class="dot" id="r-dot"></span><span id="r-con"></span></span>
+        ${CFG.impresion === "bluetooth" ? `<button class="tb-btn" id="r-bt" title="Impresora Bluetooth"></button>` : CFG.impresion === "rawbt" ? `<span class="tb-user">${I.print} RawBT</span>` : ""}
         <a class="tb-btn" href="#/pantalla" target="_blank" rel="noopener">${I.tv} Abrir pantalla</a>
         <a class="tb-btn" href="#/config" title="Configuración">${I.gear}</a>
         <button class="tb-btn" id="r-out">${I.out} Salir</button>
@@ -1303,6 +1472,22 @@ async function vRecepcion() {
     </div>
   </div>`;
 
+  const pintarBT = () => {
+    const b = $("#r-bt"); if (!b) return;
+    const ok = BT.conectado();
+    b.innerHTML = `${I.print} <span class="dot ${ok ? "on" : "off"}"></span> ${ok ? esc(BT.nombre()) : "Conectar impresora"}`;
+  };
+  if ($("#r-bt")) {
+    BT.onCambio = pintarBT; limpiar.push(() => { BT.onCambio = null; });
+    pintarBT(); BT.auto().then(pintarBT);
+    $("#r-bt").onclick = async () => {
+      if (BT.conectado()) { if (confirm(`¿Desconectar ${BT.nombre()}?`)) BT.desconectar(); return; }
+      try { await BT.elegir(); toast(`Impresora ${BT.nombre()} conectada`, "ok"); }
+      catch (e) { if (e.name !== "NotFoundError") toast(e.message, "err"); }
+      pintarBT();
+    };
+  }
+
   const mio = () => lista.filter(t => t.estado === "llamado" && t.ventanilla === ven).sort((a, b) => new Date(b.llamado_en) - new Date(a.llamado_en))[0];
   const deMiVentanilla = t => t.ventanilla === ven || (t.estado === "cancelado" && !t.ventanilla && t.finalizado_por === ses.nombre);
 
@@ -1316,7 +1501,7 @@ async function vRecepcion() {
   const entregar = (tipo, sub) => act(async () => {
     const t = await Store.crear(tipo, sub, ses);
     ultimo = t; sessionStorage.setItem("cercap_ultimo", JSON.stringify(t));
-    if ($("#r-auto").checked) imprimirTicket(t, await Store.lista());
+    if ($("#r-auto").checked) Store.lista().then(l => imprimirTicket(t, l)).catch(() => imprimirTicket(t, []));
     return t;
   }, t => toast(`Turno ${t.codigo} entregado`, "ok"));
   const siguiente = c => act(() => Store.llamarSiguiente(c, ses), t => toast(t ? `Llamando ${t.codigo}` : c === "G" ? "No hay turnos generales en espera" : c === "P" ? "No hay turnos preferenciales en espera" : "No hay turnos en espera", t ? "ok" : ""));
@@ -1538,10 +1723,21 @@ async function vConfig() {
       <div class="grid2">
         <div class="field"><label>Número de puntos de atención</label><input class="inp" id="c-ven" type="number" min="1" max="30" value="${CFG.ventanillas}"></div>
         <div class="field"><label>Nombre del punto de atención</label><select class="inp" id="c-et">${Object.keys(ETIQUETAS).map(k => `<option ${k === CFG.etiqueta ? "selected" : ""}>${k}</option>`).join("")}</select></div>
+        <div class="field"><label>Método de impresión en este equipo</label><select class="inp" id="c-imp">
+          <option value="sistema" ${CFG.impresion === "sistema" ? "selected" : ""}>Impresora del computador (USB / Windows)</option>
+          <option value="bluetooth" ${CFG.impresion === "bluetooth" ? "selected" : ""}>Bluetooth directo (Chrome en Android)</option>
+          <option value="rawbt" ${CFG.impresion === "rawbt" ? "selected" : ""}>Bluetooth con la app RawBT (Android)</option>
+        </select></div>
         <div class="field"><label>Ancho del papel de la impresora POS</label><select class="inp" id="c-pap"><option value="80" ${CFG.papel == 80 ? "selected" : ""}>80 mm</option><option value="58" ${CFG.papel == 58 ? "selected" : ""}>58 mm</option></select></div>
         <div class="field"><label>Mensaje al pie del ticket</label><input class="inp" id="c-pie" maxlength="80" value="${esc(CFG.piePagina)}"></div>
       </div>
-      <p class="hint">Para imprimir sin la ventana de confirmación, abra Chrome en la recepción con el parámetro <b>--kiosk-printing</b> y deje la impresora POS como predeterminada de Windows (márgenes: ninguno).</p>
+      <p class="hint imp-h" data-imp="sistema">Para imprimir sin la ventana de confirmación, abra Chrome en la recepción con el parámetro <b>--kiosk-printing</b> y deje la impresora POS como predeterminada de Windows (márgenes: ninguno).</p>
+      <div class="imp-h bt-box" data-imp="bluetooth">
+        <p class="hint">Encienda la impresora, active el Bluetooth y la ubicación del celular, y presione <b>Conectar</b>. Elija su impresora en la lista (por ejemplo <b>PT-210</b>). ${BT.soportado() ? "" : `<b style="color:var(--red)">Este navegador no permite Bluetooth: use Google Chrome en Android.</b>`}</p>
+        <div class="row-end" style="justify-content:flex-start;margin-top:10px;align-items:center"><button class="btn btn-sm btn-navy" id="c-bt">${I.print} Conectar impresora Bluetooth</button><span id="c-bt-st" class="hint"></span></div>
+      </div>
+      <p class="hint imp-h" data-imp="rawbt">Instale la app gratuita <b>RawBT</b> desde Play Store, vincule allí su impresora (Bluetooth clásico) y déjela seleccionada. Al imprimir, el ticket se enviará a RawBT automáticamente.</p>
+      <label class="chk imp-h" data-imp="bluetooth rawbt"><input type="checkbox" id="c-btlogo" ${CFG.btLogo ? "checked" : ""}> Imprimir el logo en el ticket Bluetooth (desactívelo si sale con símbolos raros o muy lento)</label>
       <div class="row-end" style="margin-top:12px"><button class="btn btn-sm btn-ghost" id="c-tp">${I.print} Imprimir ticket de prueba</button></div>
     </div>
 
@@ -1661,7 +1857,7 @@ async function vConfig() {
   const leer = () => ({
     modo: modoSel(), sbUrl: $("#c-url").value.trim(), sbKey: $("#c-key").value.trim(),
     ventanillas: Math.min(30, Math.max(1, parseInt($("#c-ven").value) || 1)), etiqueta: $("#c-et").value,
-    papel: +$("#c-pap").value, piePagina: $("#c-pie").value.trim(),
+    papel: +$("#c-pap").value, piePagina: $("#c-pie").value.trim(), impresion: $("#c-imp").value, btLogo: $("#c-btlogo").checked,
     mensaje: $("#c-msg").value.trim() || DEF.mensaje, voz: $("#c-voz").value, repetir: +$("#c-rep").value, velocidad: +$("#c-vel").value
   });
   $("#c-vel").oninput = e => $("#c-vel-v").textContent = e.target.value;
@@ -1672,7 +1868,20 @@ async function vConfig() {
     Voz.desbloquear(); Voz.anunciar({ tipo: "P", numero: 1, ventanilla: 1 });
     setTimeout(() => Object.assign(CFG, prev), 200);
   };
-  $("#c-tp").onclick = () => { const prev = CFG.papel, pie = CFG.piePagina; CFG.papel = +$("#c-pap").value; CFG.piePagina = $("#c-pie").value.trim(); imprimirTicket(null); CFG.papel = prev; CFG.piePagina = pie; };
+  $("#c-tp").onclick = async () => {
+    const prev = { papel: CFG.papel, piePagina: CFG.piePagina, impresion: CFG.impresion, btLogo: CFG.btLogo };
+    Object.assign(CFG, { papel: +$("#c-pap").value, piePagina: $("#c-pie").value.trim(), impresion: $("#c-imp").value, btLogo: $("#c-btlogo").checked });
+    try { await imprimirTicket(null); } finally { Object.assign(CFG, prev); }
+  };
+  const syncImp = () => { const m = $("#c-imp").value; $$(".imp-h").forEach(el => el.classList.toggle("hidden", !el.dataset.imp.split(" ").includes(m))); };
+  $("#c-imp").onchange = syncImp; syncImp();
+  const pintarCBT = () => { const st = $("#c-bt-st"); if (st) st.innerHTML = BT.conectado() ? `<span class="dot on"></span> Conectada: <b>${esc(BT.nombre())}</b>` : CFG.btNombre ? `Última impresora: <b>${esc(CFG.btNombre)}</b> (no conectada)` : "Sin impresora conectada"; };
+  BT.onCambio = pintarCBT; limpiar.push(() => { BT.onCambio = null; }); pintarCBT();
+  $("#c-bt").onclick = async () => {
+    try { await BT.elegir(); toast(`Impresora ${BT.nombre()} conectada`, "ok"); }
+    catch (e) { if (e.name !== "NotFoundError") toast(e.message, "err"); }
+    pintarCBT();
+  };
   $("#c-sql").onclick = async () => { try { await navigator.clipboard.writeText($("#sql-src").textContent.trim()); toast("Script SQL copiado", "ok"); } catch { toast("No se pudo copiar; selecciónelo manualmente", "err"); } };
   $("#c-test").onclick = async () => {
     const v = leer();
